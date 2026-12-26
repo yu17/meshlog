@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesh log viewer</title>
+<link rel="icon" href="data:,">
+<!--
+  Viewer for the records of the mesh logger (data/YYYY-MM.jsonl and data/YYYY-MM.jsonl.gz, see store.py).
+  One file, no libraries, nothing loaded from the network but the record files themselves.
+
+  Data: by default the page reads data/ next to itself. A browser allows that only when the page comes from
+  a web server (`meshlog.py view`); opened as a file, it asks for the folder or the files instead.
+  Names, texts and every other value from the mesh are untrusted: they are only ever set as text, never as HTML.
+-->
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff; --raised: #f7f7f7; --text: #191919; --muted: #666666; --grid: #e6e6e6; --line: #d4d4d4;
+  --hover: #f0f0f0; --band: rgba(0, 0, 0, .055); --accent: #257de0;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191919; --raised: #222222; --text: #efefef; --muted: #9c9c9c; --grid: #333333; --line: #444444;
+    --hover: #2a2a2a; --band: rgba(255, 255, 255, .07); --accent: #338ced;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--surface); color: var(--text); font: 13px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; }
+button, input, select { font: inherit; color: inherit; }
+button { background: var(--raised); border: 1px solid var(--line); border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+input[type=text], input[type=search] { background: var(--surface); border: 1px solid var(--line); border-radius: 5px; padding: 3px 7px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 15px; margin: 0 6px 0 0; }
+#status { color: var(--muted); flex: 1 1 260px; min-width: 0; }
+#status.bad { color: var(--text); }
+#layout { flex: 1; display: flex; min-height: 0; }
+#side { width: 300px; flex: none; border-right: 1px solid var(--line); overflow-y: auto; padding: 8px; }
+#main { flex: 1; min-width: 0; overflow-y: auto; }
+#side h2, .sub { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 10px 0 4px; font-weight: 600; }
+#side input[type=search] { width: 100%; }
+details.node { border-bottom: 1px solid var(--grid); }
+details.node > summary { cursor: pointer; padding: 5px 2px; list-style: none; display: flex; gap: 6px; align-items: baseline; }
+details.node > summary::-webkit-details-marker { display: none; }
+details.node > summary b { flex: none; }
+details.node > summary .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+details.node > summary .ct { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+details.node[open] > summary { font-weight: 600; }
+.nodeinfo { color: var(--muted); padding: 0 2px 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px 8px; }
+.chip { border: 1px solid var(--line); border-radius: 11px; padding: 1px 8px; background: var(--surface); display: inline-flex; align-items: center; gap: 5px; }
+.chip.on { border-color: var(--text); background: var(--surface); color: var(--text); font-weight: 600; }
+.chip.on:hover { background: var(--hover); }
+.sw { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+.sw.dash { border-radius: 2px; height: 4px; width: 12px; }
+#bar { position: sticky; top: 0; z-index: 5; background: var(--surface); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+#bar .grp { display: flex; gap: 3px; align-items: center; }
+#rangelabel { color: var(--muted); font-variant-numeric: tabular-nums; }
+label.tog { display: inline-flex; gap: 4px; align-items: center; color: var(--muted); cursor: pointer; }
+#panels { padding: 4px 12px 0; }
+.panel { margin: 8px 0 0; }
+.panel > .ph { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding-left: 64px; }
+.panel > .ph .pt { font-weight: 600; }
+.legs { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.leg { display: inline-flex; gap: 5px; align-items: center; color: var(--text); }
+.leg .v { color: var(--muted); font-variant-numeric: tabular-nums; }
+.leg button { border: 0; background: none; padding: 0 2px; color: var(--muted); }
+.plot { position: relative; cursor: crosshair; user-select: none; }
+.plot canvas { position: absolute; left: 0; top: 0; }
+#empty { color: var(--muted); padding: 30px 12px; }
+#tip { position: fixed; z-index: 20; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .18); padding: 7px 9px; max-width: 420px; display: none; }
+#tip .th { font-weight: 600; font-variant-numeric: tabular-nums; }
+#tip .ta { color: var(--muted); margin-bottom: 4px; }
+#tip table { border-collapse: collapse; }
+#tip td { padding: 1px 8px 1px 0; vertical-align: baseline; white-space: nowrap; }
+#tip td.v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+#tip td.o { color: var(--muted); }
+#tip .pk { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--grid); white-space: normal; }
+#tabs { display: flex; gap: 4px; padding: 14px 12px 0; align-items: center; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+#tabs button.tab { border-bottom: 0; border-radius: 5px 5px 0 0; padding: 5px 12px; }
+#tabs .sp { flex: 1; }
+#tabs input[type=search] { width: 220px; margin-bottom: 4px; }
+#tablewrap { padding: 0 12px 30px; overflow-x: auto; }
+table.data { border-collapse: collapse; width: 100%; }
+table.data th { text-align: left; color: var(--muted); font-weight: 600; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.data td { padding: 3px 10px 3px 0; border-bottom: 1px solid var(--grid); vertical-align: top; font-variant-numeric: tabular-nums; }
+table.data td { overflow-wrap: anywhere; }
+table.data td.w { white-space: nowrap; }
+table.data tr.row { cursor: pointer; }
+table.data tr.row:hover td, table.data tr.sel td { background: var(--hover); }
+#more { margin: 10px 0; }
+pre.detail { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 4px 0 8px; white-space: pre-wrap; word-break: break-word; font: 12px/1.35 ui-monospace, monospace; }
+details#files { position: relative; }
+details#files > summary { cursor: pointer; color: var(--muted); }
+details#files > div { position: absolute; z-index: 30; right: 0; top: 22px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; min-width: 250px; box-shadow: 0 4px 16px rgba(0,0,0,.18); }
+details#files label { display: flex; gap: 6px; white-space: nowrap; }
+details#files .sz { color: var(--muted); margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; }
+body.drag::after { content: 'Drop the record files or the data folder'; position: fixed; inset: 0; background: color-mix(in srgb, var(--surface) 85%, transparent); display: flex; align-items: center; justify-content: center; font-size: 20px; z-index: 50; border: 3px dashed var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mesh log</h1>
+  <span id="status">Loading…</span>
+  <details id="files"><summary>Files</summary><div id="filelist"></div></details>
+  <button id="openfolder" title="Choose the data folder (or the folder that contains it)">Open folder…</button>
+  <button id="openfiles" title="Choose one or more record files (.jsonl, .jsonl.gz)">Open files…</button>
+  <button id="reload" title="Read the record files again">Reload</button>
+  <label class="tog" title="Fetch what was appended, once a minute"><input type="checkbox" id="auto"> auto-refresh</label>
+  <input type="file" id="pickdir" webkitdirectory hidden>
+  <input type="file" id="pickfiles" multiple accept=".jsonl,.gz" hidden>
+</header>
+<div id="layout">
+  <aside id="side">
+    <input type="search" id="nodefilter" placeholder="Filter nodes…">
+    <h2>Nodes and what to plot</h2>
+    <div id="nodes"></div>
+  </aside>
+  <div id="main">
+    <div id="bar">
+      <span class="grp" id="presets"></span>
+      <span class="grp">
+        <button id="back" title="Earlier (←)">◀</button><button id="fwd" title="Later (→)">▶</button>
+        <button id="zout" title="Zoom out (−)">−</button><button id="zin" title="Zoom in (+)">+</button>
+      </span>
+      <span id="rangelabel"></span>
+      <span class="grp">
+        <button id="lay-unit" title="One graph per quantity; series of the same kind share it">Graph per quantity</button>
+        <button id="lay-one" title="Everything in one graph, each series stretched over its own range">One graph</button>
+      </span>
+      <label class="tog"><input type="checkbox" id="lanes"> packet timeline</label>
+      <label class="tog" title="Shade the times the logger was not connected; mark restarts of the node"><input type="checkbox" id="marks"> gaps and restarts</label>
+      <button id="csv" title="The plotted series within the shown period, as CSV">Download CSV</button>
+    </div>
+    <div id="panels"></div>
+    <div id="empty" hidden></div>
+    <div id="tabs">
+      <button class="tab" data-tab="packets">Packets</button><button class="tab" data-tab="nodes">Nodes</button><button class="tab" data-tab="events">Events</button>
+      <span class="sp"></span>
+      <label class="tog"><input type="checkbox" id="inrange"> only the shown period</label>
+      <label class="tog" title="The connected node reports its own status every minute; shown here and in the packet timeline only when ticked"><input type="checkbox" id="ownstatus"> include this node's own status</label>
+      <input type="search" id="tfilter" placeholder="Filter rows…">
+    </div>
+    <div id="tablewrap"></div>
+  </div>
+</div>
+<div id="tip"></div>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'style') e.style.cssText = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c);
+  return e;
+}
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const pad2 = n => String(n).padStart(2, '0');
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function fmtFull(t) { const d = new Date(t); return `${DAYS[d.getDay()]} ${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; }
+function fmtShort(t) { const d = new Date(t); return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; }
+function fmtClock(t) { const d = new Date(t); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; }
+function span(ms) {
+  const s = Math.abs(ms) / 1000;
+  return s < 120 ? `${s.toFixed(0)} s` : s < 7200 ? `${(s / 60).toFixed(0)} min` : s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} d`;
+}
+function uptime(sec) { const d = Math.floor(sec / 86400), r = sec % 86400; return d ? `${d}d${pad2(Math.floor(r / 3600))}h` : `${Math.floor(r / 3600)}h${pad2(Math.floor(r % 3600 / 60))}m`; }
+function num(v, digits) { return v == null ? '' : Number(v).toFixed(digits); }
+
+// ---------------------------------------------------------------- what can be plotted
+// key: [label, unit, quantity (series of one quantity share a graph), digits, factor, drawn as separate dots]
+const MEASURES = {
+  'device_metrics.battery_level': ['Battery', '%', 'battery', 0],
+  'device_metrics.voltage': ['Voltage', 'V', 'voltage', 3],
+  'device_metrics.channel_utilization': ['Channel use', '%', 'channel', 1],
+  'device_metrics.air_util_tx': ['Own airtime', '%', 'channel', 2],
+  'device_metrics.uptime_seconds': ['Uptime', 'd', 'uptime', 2, 1 / 86400],
+  'environment_metrics.temperature': ['Temperature', '°C', 'temp', 1],
+  'environment_metrics.relative_humidity': ['Humidity', '%RH', 'hum', 0],
+  'environment_metrics.barometric_pressure': ['Pressure', 'hPa', 'pres', 1],
+  'environment_metrics.gas_resistance': ['Gas resistance', 'MΩ', 'gas', 2],
+  'environment_metrics.iaq': ['Air quality index', '', 'iaq', 0],
+  'environment_metrics.lux': ['Light', 'lx', 'lux', 0],
+  'local_stats.noise_floor': ['Noise floor', 'dBm', 'dbm', 0],
+  'local_stats.num_packets_tx': ['Packets sent', '', 'packets', 0],
+  'local_stats.num_packets_rx': ['Packets received', '', 'packets', 0],
+  'local_stats.num_packets_rx_bad': ['Bad packets', '', 'packets', 0],
+  'local_stats.num_rx_dupe': ['Repeat copies', '', 'packets', 0],
+  'local_stats.num_tx_relay': ['Relayed', '', 'packets', 0],
+  'local_stats.num_tx_relay_canceled': ['Relays cancelled', '', 'packets', 0],
+  'local_stats.num_tx_dropped': ['Dropped', '', 'packets', 0],
+  'local_stats.num_online_nodes': ['Nodes heard in 2 h', '', 'nodes', 0],
+  'local_stats.num_total_nodes': ['Nodes in table', '', 'nodes', 0],
+  'local_stats.heap_free_bytes': ['Free memory', 'kB', 'heap', 0, 1 / 1024],
+  'local_stats.heap_total_bytes': ['Total memory', 'kB', 'heap', 0, 1 / 1024],
+  'rx.rx_snr': ['SNR here', 'dB', 'snr', 2, 1, true],
+  'rx.rx_rssi': ['RSSI here', 'dBm', 'dbm', 0, 1, true],
+  'rx.hops': ['Hops used', '', 'hops', 0, 1, true],
+  'trace.there': ['SNR at that node (route trace)', 'dB', 'snr', 2, 1, true],
+};
+const SKIP = new Set(['local_stats.uptime_seconds', 'local_stats.channel_utilization', 'local_stats.air_util_tx']);   // repeats of the device values
+const GROUPS = { device_metrics: 'Device', environment_metrics: 'Environment', local_stats: 'Counters', rx: 'Signal', trace: 'Signal' };
+const QUANTITY = { battery: 'Battery (%)', voltage: 'Voltage (V)', channel: 'Channel use and airtime (%)', uptime: 'Uptime (days)', temp: 'Temperature (°C)',
+  hum: 'Humidity (%RH)', pres: 'Pressure (hPa)', gas: 'Gas resistance (MΩ)', iaq: 'Air quality index', lux: 'Light (lx)', dbm: 'Signal strength and noise (dBm)',
+  snr: 'Signal-to-noise ratio (dB)', hops: 'Hops used', packets: 'Packet counters since boot', nodes: 'Nodes known', heap: 'Memory (kB)' };
+function measure(key) {
+  const m = MEASURES[key], [g, k] = key.split('.');
+  if (m) return { key, label: m[0], unit: m[1], q: m[2], digits: m[3], f: m[4] || 1, dots: !!m[5], group: GROUPS[g] };
+  return { key, label: k.replace(/_/g, ' '), unit: '', q: key, digits: 2, f: 1, dots: false, group: GROUPS[g] || g };
+}
+const PAL = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
+const CATS = [['Telemetry', '--s1'], ['Position', '--s3'], ['Node info', '--s7'], ['Text', '--s2'], ['Requests and replies', '--s4'], ['Other, not decodable', '--muted']];
+function cat(p) {
+  switch (p.port) { case 'TELEMETRY': return 0; case 'POSITION': return 1; case 'NODEINFO': return 2; case 'TEXT_MESSAGE': return 3;
+    case 'ADMIN': case 'ROUTING': case 'TRACEROUTE': return 4; default: return 5; }
+}
+
+// ---------------------------------------------------------------- the records
+let db;
+function resetDb() { db = { packets: [], events: [], nodes: new Map(), series: new Map(), own: null, first: Infinity, last: -Infinity, offline: [], restarts: [], bad: 0, prevT: null, records: 0 }; }
+resetDb();
+const nodeOf = id => { let n = db.nodes.get(id); if (!n) { n = { id, count: 0 }; db.nodes.set(id, n); } return n; };
+const label = id => (db.nodes.get(id)?.user?.short_name) || id;
+function addPoint(id, mkey, t, v, p) {
+  if (typeof v !== 'number' || !isFinite(v) || SKIP.has(mkey)) return;
+  const key = id + '|' + mkey;
+  let s = db.series.get(key);
+  if (!s) { s = { key, node: id, m: measure(mkey), pts: [], gap: 18e4 }; db.series.set(key, s); }
+  s.pts.push([t, v * s.m.f, p]);
+}
+function timeOf(r, host) {   // when the node received it; a packet can wait in the node for a client
+  if (r.rx_time) { const x = r.rx_time * 1000; if (x > host - 3 * 864e5 && x < host + 36e5) return x; }
+  return host;
+}
+function ingest(r) {
+  const host = Date.parse(r.t);
+  if (!isFinite(host)) throw new Error('no time');
+  db.records++;
+  if (r.k === 'packet') {
+    const t = timeOf(r, host), d = r.decoded || {};
+    const p = { t, from: r.from, to: r.to, port: 'encrypted' in r ? 'ENCRYPTED' : (d.portnum || '?').replace(/_APP$/, ''), r, heard: 'rx_snr' in r || 'rx_rssi' in r };
+    if ('hop_start' in r) p.hops = r.hop_start - (r.hop_limit || 0);
+    if ('relay_node' in r && r.from[0] === '!') { p.relay = r.relay_node.toString(16).padStart(2, '0'); p.path = r.relay_node === parseInt(r.from.slice(-2), 16) ? 'direct' : 'relayed'; }
+    db.packets.push(p);
+    const n = nodeOf(r.from);
+    n.count++;
+    if (p.heard && !(n.heard > t)) { n.heard = t; n.rx = p; }
+    if (d.user) n.user = d.user;
+    if (d.position && 'latitude_i' in d.position) n.position = d.position;
+    const tel = d.telemetry;
+    if (tel) for (const g in tel) if (tel[g] && typeof tel[g] === 'object') {
+      for (const k in tel[g]) addPoint(r.from, g + '.' + k, t, tel[g][k], p);
+      if (g === 'device_metrics') n.device = tel[g];
+      if (g === 'environment_metrics') n.env = tel[g];
+    }
+    if (p.heard) { addPoint(r.from, 'rx.rx_snr', t, r.rx_snr, p); addPoint(r.from, 'rx.rx_rssi', t, r.rx_rssi, p); addPoint(r.from, 'rx.hops', t, p.hops, p); }
+    const tr = d.trace && d.trace.snr_towards;
+    if (tr && tr.length) addPoint(r.from, 'trace.there', t, tr[tr.length - 1], p);
+    db.first = Math.min(db.first, t); db.last = Math.max(db.last, t);
+  } else if (r.k === 'node') {
+    const n = nodeOf(r.id);
+    if (r.user) n.user = r.user;
+    if (r.position && 'latitude_i' in r.position) n.position = n.position || r.position;
+    if (r.device_metrics && !n.device) n.device = r.device_metrics;
+    if (r.hops_away != null) n.hopsAway = r.hops_away;
+    if (r.last_heard && !(n.heard >= r.last_heard * 1000)) { n.heard = r.last_heard * 1000; n.rx = { r: { rx_snr: r.snr }, hops: r.hops_away }; }
+  } else {
+    db.events.push({ t: host, r, prev: db.prevT });
+    if (r.event === 'connect' && r.node) db.own = r.node;
+    db.first = Math.min(db.first, host); db.last = Math.max(db.last, host);
+  }
+  db.prevT = host;
+}
+function finalize() {
+  const byT = (a, b) => a.t - b.t;
+  db.packets.sort(byT); db.events.sort(byT);
+  for (const s of db.series.values()) {
+    s.pts.sort((a, b) => a[0] - b[0]);
+    const d = [];
+    for (let i = Math.max(1, s.pts.length - 400); i < s.pts.length; i++) d.push(s.pts[i][0] - s.pts[i - 1][0]);
+    d.sort((a, b) => a - b);
+    s.gap = 3 * Math.max(d.length ? d[d.length >> 1] : 6e4, 6e4);   // a line breaks where readings are this far apart
+  }
+  if (!db.own) {   // no connect event in the loaded part: the node that reports without receive figures
+    let best = 0;
+    for (const n of db.nodes.values()) { const c = db.series.get(n.id + '|device_metrics.uptime_seconds'); if (c && !n.heard && c.pts.length > best) { best = c.pts.length; db.own = n.id; } }
+  }
+  db.offline = []; db.restarts = [];
+  let up = false, down = db.events.length ? db.events[0].t : null;
+  for (const e of db.events) {
+    const ev = e.r.event;
+    if (ev === 'connect') { if (down != null && e.t - down > 5000) db.offline.push([down, e.t]); up = true; down = null; }
+    else if ((ev === 'disconnect' || ev === 'stop') && up) { up = false; down = e.t; }
+    else if (ev === 'start' && up) { up = false; down = e.prev || e.t; }   // the logger ended without a record of it
+    if (ev === 'restart') db.restarts.push(e.t);
+  }
+}
+
+// ---------------------------------------------------------------- where the records come from
+const FILE_RE = /^(\d{4}-\d{2})\.jsonl(\.gz)?$/;
+const order = (a, b) => (a.name.slice(0, 7) + (a.name.endsWith('.gz') ? 0 : 1)).localeCompare(b.name.slice(0, 7) + (b.name.endsWith('.gz') ? 0 : 1));
+const httpSource = {
+  title: 'data/ next to this page', live: true,
+  async list() {
+    try { const r = await fetch('data/index.json', { cache: 'no-store' }); if (r.ok) return (await r.json()).filter(f => FILE_RE.test(f.name)); } catch (e) { if (location.protocol === 'file:') throw e; }
+    try {   // a plain web server with a directory listing
+      const r = await fetch('data/', { cache: 'no-store' });
+      if (r.ok) { const names = [...new Set([...(await r.text()).matchAll(/href="(\d{4}-\d{2}\.jsonl(?:\.gz)?)"/g)].map(m => m[1]))]; if (names.length) return names.map(name => ({ name })); }
+    } catch (e) { /* next: try the names */ }
+    const found = []; let d = new Date(), misses = 0;   // no listing at all: try the file names, month by month backwards
+    for (let i = 0; i < 36 && misses < 3; i++, d = new Date(d.getFullYear(), d.getMonth() - 1, 1)) {
+      const m = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; let hit = false;
+      for (const name of [m + '.jsonl', m + '.jsonl.gz']) { try { const r = await fetch('data/' + name, { method: 'HEAD', cache: 'no-store' }); if (r.ok) { found.push({ name, size: +r.headers.get('content-length') || undefined }); hit = true; } } catch (e) { } }
+      misses = hit ? 0 : misses + (found.length ? 1 : 0.25);
+    }
+    return found;
+  },
+  async read(name, offset) {
+    const r = await fetch('data/' + name, { cache: 'no-store', headers: offset ? { Range: `bytes=${offset}-` } : {} });
+    if (r.status === 416) return new Uint8Array(0);
+    if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+    const b = new Uint8Array(await r.arrayBuffer());
+    return r.status === 200 && offset ? b.subarray(offset) : b;
+  },
+};
+async function dirSource(handle) {   // a folder chosen with the folder picker: can be read again, so it stays live
+  const scan = async dir => { const out = new Map(); for await (const [name, e] of dir.entries()) if (e.kind === 'file' && FILE_RE.test(name)) out.set(name, e); return out; };
+  let dir = handle, files = await scan(dir);
+  if (!files.size) { try { dir = await handle.getDirectoryHandle('data'); files = await scan(dir); } catch (e) { } }
+  return {
+    title: `folder "${dir.name}"`, live: true,
+    async list() { files = await scan(dir); const out = []; for (const [name, e] of files) out.push({ name, size: (await e.getFile()).size }); return out; },
+    async read(name, offset) { const f = await files.get(name).getFile(); return new Uint8Array(await f.slice(offset || 0).arrayBuffer()); },
+  };
+}
+function fileSource(list) {   // files handed over once (file dialog, drop): a snapshot, no refresh
+  const files = new Map([...list].filter(f => FILE_RE.test(f.name)).map(f => [f.name, f]));
+  return {
+    title: `${files.size} chosen file${files.size === 1 ? '' : 's'}`, live: false,
+    async list() { return [...files.values()].map(f => ({ name: f.name, size: f.size })); },
+    async read(name, offset) { return new Uint8Array(await files.get(name).slice(offset || 0).arrayBuffer()); },
+  };
+}
+const gunzip = async bytes => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+const decoder = new TextDecoder();
+function consume(bytes) {   // whole lines only; returns how many bytes were used
+  const end = bytes.lastIndexOf(10);
+  if (end < 0) return 0;
+  for (const line of decoder.decode(bytes.subarray(0, end)).split('\n')) {
+    if (!line) continue;
+    try { ingest(JSON.parse(line)); } catch (e) { db.bad++; }
+  }
+  return end + 1;
+}
+let source = null, listing = [], offsets = {}, chosen = null, loadedAt = 0, busy = false;
+function setStatus(text, bad) { const s = $('#status'); s.textContent = text; s.classList.toggle('bad', !!bad); }
+async function loadAll() {
+  if (!source || busy) return;
+  busy = true;
+  try {
+    setStatus(`Reading ${source.title}…`);
+    listing = (await source.list()).sort(order);
+    if (!listing.length) throw new Error(`no record files (YYYY-MM.jsonl or .jsonl.gz) in ${source.title}`);
+    if (!chosen) chosen = new Set(listing.slice(-3).map(f => f.name));   // by default the three newest files
+    resetDb(); offsets = {};
+    for (const f of listing) {
+      if (!chosen.has(f.name)) continue;
+      setStatus(`Reading ${f.name}…`);
+      let bytes = await source.read(f.name, 0);
+      if (f.name.endsWith('.gz')) bytes = await gunzip(bytes);
+      offsets[f.name] = consume(bytes);
+    }
+    finalize(); loadedAt = Date.now();
+    afterLoad();
+  } catch (e) {
+    setStatus(location.protocol === 'file:' && source === httpSource
+      ? 'This page was opened as a file, so the browser will not let it read data/ by itself. Use "Open folder…" and pick the data folder, or run: meshlog.py view'
+      : `Could not load: ${e.message}`, true);
+    renderFiles();
+  } finally { busy = false; }
+}
+async function refresh() {   // only what was appended to the newest plain file, plus files that are new
+  if (!source || !source.live || busy || !loadedAt) return;
+  busy = true;
+  try {
+    const now = (await source.list()).sort(order);
+    let grew = false;
+    for (const f of now) {
+      const known = f.name in offsets;
+      if (!known && listing.some(x => x.name === f.name)) continue;   // an older file the user left out
+      if (known && f.name.endsWith('.gz')) continue;
+      if (!known) chosen.add(f.name);
+      let bytes = await source.read(f.name, offsets[f.name] || 0);
+      if (f.name.endsWith('.gz')) bytes = await gunzip(bytes);
+      const used = consume(bytes);
+      if (used) { offsets[f.name] = (offsets[f.name] || 0) + used; grew = true; }
+    }
+    listing = now; loadedAt = Date.now();
+    if (grew) { finalize(); afterLoad(true); } else showStatus();
+  } catch (e) { setStatus(`Refresh failed: ${e.message}`, true); } finally { busy = false; }
+}
+function showStatus() {
+  const heard = [...db.nodes.values()].filter(n => n.count).length;
+  setStatus(`${source.title}: ${db.packets.length.toLocaleString()} packets from ${heard} nodes, ${fmtShort(db.first).slice(0, 5)} to ${fmtShort(db.last)}`
+    + (db.bad ? `, ${db.bad} unreadable lines skipped` : '') + (source.live ? '' : ' (a snapshot: choose again to update)'));
+}
+function renderFiles() {
+  const box = $('#filelist'); box.replaceChildren();
+  for (const f of listing) box.append(h('label', {}, h('input', { type: 'checkbox', checked: chosen && chosen.has(f.name), onchange: e => { e.target.checked ? chosen.add(f.name) : chosen.delete(f.name); loadAll(); } }),
+    f.name, h('span', { class: 'sz', text: f.size ? (f.size / 1048576).toFixed(1) + ' MB' : '' })));
+  if (!listing.length) box.append(h('span', { text: 'No files yet.' }));
+}
+async function useSource(s) { source = s; chosen = null; loadedAt = 0; await loadAll(); }
+
+// ---------------------------------------------------------------- what is shown
+const STORE = 'meshlog.viewer.1';
+const state = Object.assign({ selected: null, preset: 48, t0: 0, t1: 0, layout: 'unit', lanes: true, marks: true, auto: true, tab: 'packets', inrange: true, ownstatus: false, open: [] },
+  (() => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; } })());
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) { } };
+const PRESETS = [[6, '6 h'], [24, '24 h'], [48, '2 d'], [168, '7 d'], [720, '30 d'], ['all', 'All']];
+let view = [0, 1], hoverT = null, hoverPanel = null, hoverY = 0, picked = null, limit = 200;
+function anchor() { const now = Date.now(); return now - db.last < 6 * 36e5 ? now : db.last + 6e4; }   // "now" while the record is current, else its end
+function computeView() {
+  if (state.preset === 'all') view = [isFinite(db.first) ? db.first : Date.now() - 864e5, anchor()];
+  else if (state.preset) view = [anchor() - state.preset * 36e5, anchor()];
+  else view = [state.t0, state.t1];
+  if (!(view[1] - view[0] >= 1000)) view = [view[0] - 500, view[0] + 500];
+}
+function setRange(t0, t1) { state.preset = null; state.t0 = t0; state.t1 = Math.max(t1, t0 + 1000); save(); redraw(); }
+function setPreset(p) { state.preset = p; save(); redraw(); }
+function slot() { const used = new Set(state.selected.map(s => s.slot)); let i = 0; while (used.has(i)) i++; return i; }
+function toggleSeries(key) {
+  const i = state.selected.findIndex(s => s.key === key);
+  if (i >= 0) state.selected.splice(i, 1); else state.selected.push({ key, slot: slot() });   // a series keeps its colour while it is shown
+  save(); renderSide(); buildPanels();
+}
+const colour = s => css(PAL[s.slot % PAL.length]);
+const dashed = s => s.slot >= PAL.length;   // past eight series the colours repeat, dashed
+function seriesLabel(s) { return `${label(s.node)} · ${s.m.label}`; }
+function defaults() {   // first visit: the busiest other node's battery, voltage, temperature and signal
+  let best = null;
+  for (const n of db.nodes.values()) if (n.id !== db.own && db.series.has(n.id + '|device_metrics.battery_level') && (!best || n.count > best.count)) best = n;
+  state.selected = [];
+  if (best) for (const k of ['device_metrics.battery_level', 'device_metrics.voltage', 'environment_metrics.temperature', 'rx.rx_snr'])
+    if (db.series.has(best.id + '|' + k)) state.selected.push({ key: best.id + '|' + k, slot: slot() });
+  if (best) state.open = [best.id];
+}
+function afterLoad(incremental) {
+  if (!state.selected) defaults();
+  showStatus(); renderFiles(); renderSide();
+  if (incremental) redraw(); else buildPanels();
+  renderTable();
+}
+
+// ---------------------------------------------------------------- the list of nodes and series
+function renderSide() {
+  const box = $('#nodes'), q = $('#nodefilter').value.trim().toLowerCase();
+  box.replaceChildren();
+  const nodes = [...db.nodes.values()].filter(n => n.count || n.user).sort((a, b) => (b.id === db.own) - (a.id === db.own) || b.count - a.count);
+  const on = new Set(state.selected.map(s => s.key));
+  for (const n of nodes) {
+    const u = n.user || {}, text = `${n.id} ${u.short_name || ''} ${u.long_name || ''}`.toLowerCase();
+    if (q && !text.includes(q)) continue;
+    const mine = [...db.series.values()].filter(s => s.node === n.id);
+    const det = h('details', { class: 'node', open: state.open.includes(n.id), ontoggle: e => { state.open = state.open.filter(i => i !== n.id); if (e.target.open) state.open.push(n.id); save(); } },
+      h('summary', {}, h('b', { text: u.short_name || n.id }), h('span', { class: 'nm', text: u.long_name || '' }), h('span', { class: 'ct', text: n.count.toLocaleString() })));
+    const info = [n.id, u.hw_model, u.role || (n.user ? 'CLIENT' : null), n.id === db.own ? 'this node' : n.heard ? `heard ${span(Date.now() - n.heard)} ago` : 'never heard directly'].filter(Boolean);
+    det.append(h('div', { class: 'nodeinfo', text: info.join(' · ') }));
+    for (const g of ['Device', 'Environment', 'Signal', 'Counters']) {
+      const part = mine.filter(s => s.m.group === g);
+      if (!part.length) continue;
+      det.append(h('div', { class: 'sub', text: g }), h('div', { class: 'chips' }, part.map(s => {
+        const sel = state.selected.find(x => x.key === s.key);
+        return h('button', { class: 'chip' + (on.has(s.key) ? ' on' : ''), title: `${s.pts.length.toLocaleString()} readings`, onclick: () => toggleSeries(s.key) },
+          sel && h('span', { class: 'sw' + (dashed(sel) ? ' dash' : ''), style: `background:${colour(sel)}` }), s.m.label);
+      })));
+    }
+    box.append(det);
+  }
+  if (!box.children.length) box.append(h('div', { class: 'nodeinfo', text: db.nodes.size ? 'No node matches.' : 'No data loaded.' }));
+}
+
+// ---------------------------------------------------------------- the graphs
+const L = 64, R = 16, T = 8, B = 20;   // the same margins in every graph, so that one time lines up through all of them
+let panels = [];
+const lb = (pts, t) => { let a = 0, b = pts.length; while (a < b) { const m = (a + b) >> 1; if (pts[m][0] < t) a = m + 1; else b = m; } return a; };
+const lbT = (arr, t) => { let a = 0, b = arr.length; while (a < b) { const m = (a + b) >> 1; if (arr[m].t < t) a = m + 1; else b = m; } return a; };
+function buildPanels() {
+  const box = $('#panels'); box.replaceChildren(); panels = [];
+  const sel = state.selected.map(x => ({ ...x, s: db.series.get(x.key) })).filter(x => x.s);
+  const add = (kind, title, items) => {
+    const P = { kind, items, legend: h('span', { class: 'legs' }), base: h('canvas'), over: h('canvas'), height: kind === 'one' ? 340 : 150 };
+    P.plot = h('div', { class: 'plot' }, P.base, P.over);
+    P.el = h('section', { class: 'panel' }, h('div', { class: 'ph' }, h('span', { class: 'pt', text: title }), P.legend), P.plot);
+    box.append(P.el); panels.push(P); wire(P);
+  };
+  if (state.lanes && db.packets.length) add('lanes', 'Packets received, by sender', []);
+  if (state.layout === 'one' && sel.length) add('one', 'Selected series, each over its own range', sel);
+  else {
+    const groups = new Map();
+    for (const x of sel) { if (!groups.has(x.s.m.q)) groups.set(x.s.m.q, []); groups.get(x.s.m.q).push(x); }
+    for (const [q, items] of groups) add('unit', QUANTITY[q] || items[0].s.m.label, items);
+  }
+  const empty = $('#empty');
+  empty.hidden = panels.length > 0;
+  empty.textContent = db.packets.length ? 'Nothing selected. Open a node on the left and pick what to plot.' : '';
+  redraw();
+}
+function canvas(c, w, hgt) {
+  const d = window.devicePixelRatio || 1;
+  c.width = Math.round(w * d); c.height = Math.round(hgt * d); c.style.width = w + 'px'; c.style.height = hgt + 'px';
+  const ctx = c.getContext('2d'); ctx.setTransform(d, 0, 0, d, 0, 0); return ctx;
+}
+function niceTicks(lo, hi, n) {
+  const raw = (hi - lo) / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / mag;
+  const step = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * mag, out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.abs(v) < step * 1e-9 ? 0 : v);
+  return { out, digits: Math.max(0, -Math.floor(Math.log10(step) + 1e-9)) };
+}
+const STEPS = [1e3, 5e3, 15e3, 6e4, 3e5, 9e5, 18e5, 36e5, 72e5, 108e5, 216e5, 432e5, 864e5, 2 * 864e5, 7 * 864e5, 14 * 864e5, 30 * 864e5];
+function timeTicks(t0, t1, W) {
+  const step = STEPS.find(s => (t1 - t0) / s * 78 <= W) || STEPS[STEPS.length - 1], out = [];
+  if (step >= 864e5) {
+    const d = new Date(t0); d.setHours(0, 0, 0, 0);
+    for (; d.getTime() <= t1; d.setDate(d.getDate() + step / 864e5)) if (d.getTime() >= t0) out.push([d.getTime(), `${MONTHS[d.getMonth()]} ${d.getDate()}`, true]);
+  } else {
+    const base = new Date(t0); base.setHours(0, 0, 0, 0);
+    for (let t = base.getTime() + Math.ceil((t0 - base.getTime()) / step) * step; t <= t1; t += step) {
+      const d = new Date(t), mid = d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
+      out.push([t, mid ? `${MONTHS[d.getMonth()]} ${d.getDate()}` : `${pad2(d.getHours())}:${pad2(d.getMinutes())}` + (step < 6e4 ? ':' + pad2(d.getSeconds()) : ''), mid]);
+    }
+  }
+  return out;
+}
+function redraw() {
+  computeView();
+  const [t0, t1] = view;
+  $('#rangelabel').textContent = `${fmtShort(t0).slice(0, 11)} – ${fmtShort(t1).slice(0, 11)} (${span(t1 - t0)})`;
+  for (const b of $('#presets').children) b.classList.toggle('on', String(state.preset) === b.dataset.p);
+  $('#lay-unit').classList.toggle('on', state.layout === 'unit'); $('#lay-one').classList.toggle('on', state.layout === 'one');
+  for (const P of panels) drawPanel(P);
+  drawOverlays();
+  if (state.inrange) renderTable();
+}
+function drawPanel(P) {
+  const [t0, t1] = view, w = P.plot.clientWidth || 600;
+  if (P.kind === 'lanes') lanesLayout(P);
+  const hgt = P.height, W = w - L - R, H = hgt - T - B;
+  P.plot.style.height = hgt + 'px';
+  const ctx = canvas(P.base, w, hgt); canvas(P.over, w, hgt);
+  P.w = w; P.W = W; P.H = H;
+  const X = P.X = t => L + (t - t0) / (t1 - t0) * W;
+  const text = css('--text'), muted = css('--muted'), grid = css('--grid'), surface = css('--surface');
+  ctx.font = '11px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+  if (state.marks) {   // the times the logger was not connected
+    ctx.fillStyle = css('--band');
+    for (const [a, b] of db.offline) if (b > t0 && a < t1) ctx.fillRect(Math.max(L, X(a)), T, Math.min(L + W, X(b)) - Math.max(L, X(a)), H);
+  }
+  ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.fillStyle = muted;
+  ctx.textAlign = 'center';
+  for (const [t, lab, strong] of timeTicks(t0, t1, W)) {
+    const x = Math.round(X(t)) + .5;
+    if (strong) { ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + H); ctx.stroke(); }
+    ctx.fillStyle = strong ? text : muted; ctx.fillText(lab, x, T + H + 11);
+  }
+  ctx.beginPath(); ctx.moveTo(L, T + H + .5); ctx.lineTo(L + W, T + H + .5); ctx.stroke();
+  if (P.kind === 'lanes') { drawLanes(P, ctx, X); return; }
+  let lo = Infinity, hi = -Infinity;
+  for (const it of P.items) {
+    const pts = it.s.pts, i0 = lb(pts, t0), i1 = lb(pts, t1);
+    let mn = Infinity, mx = -Infinity;
+    for (let i = i0; i < i1; i++) { const v = pts[i][1]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    it.vis = { i0, i1, n: i1 - i0, mn, mx };
+    lo = Math.min(lo, mn); hi = Math.max(hi, mx);
+  }
+  const padded = (a, b) => a === b ? [a - 1, b + 1] : [a - (b - a) * .12, b + (b - a) * .12];
+  ctx.textAlign = 'right';
+  if (P.kind === 'unit') {
+    if (!isFinite(lo)) { lo = 0; hi = 1; }
+    [lo, hi] = padded(lo, hi);
+    const { out, digits } = niceTicks(lo, hi, 4);
+    for (const v of out) {
+      const y = Math.round(T + H - (v - lo) / (hi - lo) * H) + .5;
+      ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + W, y); ctx.stroke();
+      ctx.fillStyle = muted; ctx.fillText(v.toFixed(digits), L - 6, y);
+    }
+    for (const it of P.items) it.Y = v => T + H - (v - lo) / (hi - lo) * H;
+  } else {   // one graph: no common scale, so no numbers on the axis; the legend gives each series' range
+    for (let k = 0; k <= 4; k++) { const y = Math.round(T + H * k / 4) + .5; ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + W, y); ctx.stroke(); }
+    ctx.fillStyle = muted; ctx.fillText('high', L - 6, T + 6); ctx.fillText('low', L - 6, T + H - 6);
+    for (const it of P.items) { const [a, b] = isFinite(it.vis.mn) ? padded(it.vis.mn, it.vis.mx) : [0, 1]; it.Y = v => T + H - (v - a) / (b - a) * H; }
+  }
+  if (state.marks) {   // restarts of the node
+    ctx.strokeStyle = muted; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5;
+    for (const t of db.restarts) if (t > t0 && t < t1) { ctx.beginPath(); ctx.moveTo(X(t), T); ctx.lineTo(X(t), T + H); ctx.stroke(); }
+    ctx.setLineDash([]);
+  }
+  ctx.save(); ctx.beginPath(); ctx.rect(L, T - 4, W, H + 8); ctx.clip();
+  for (const it of P.items) drawSeries(ctx, it, X, W, surface);
+  ctx.restore();
+  legend(P);
+}
+function drawSeries(ctx, it, X, W, surface) {
+  const pts = it.s.pts, a = Math.max(0, it.vis.i0 - 1), b = Math.min(pts.length, it.vis.i1 + 1), n = it.vis.n, Y = it.Y, col = colour(it);
+  if (b <= a) return;
+  if (!it.s.m.dots) {
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineJoin = ctx.lineCap = 'round'; ctx.setLineDash(dashed(it) ? [7, 5] : []);
+    ctx.beginPath();
+    let prev = null;
+    if (b - a > 3 * W) {   // more readings than pixels: one vertical stroke per pixel column, from its lowest to its highest
+      let px = null, y0, mn, mx, y1;
+      const flush = fresh => { if (px === null) return; fresh ? ctx.moveTo(px, y0) : ctx.lineTo(px, y0); ctx.lineTo(px, mn); ctx.lineTo(px, mx); ctx.lineTo(px, y1); };
+      let fresh = true;
+      for (let i = a; i < b; i++) {
+        const x = Math.round(X(pts[i][0])), y = Y(pts[i][1]), brk = prev !== null && pts[i][0] - prev > it.s.gap;
+        if (x !== px || brk) { flush(fresh); fresh = brk || px === null; px = x; y0 = mn = mx = y1 = y; }
+        else { if (y < mn) mn = y; if (y > mx) mx = y; y1 = y; }
+        prev = pts[i][0];
+      }
+      flush(fresh);
+    } else for (let i = a; i < b; i++) {
+      const x = X(pts[i][0]), y = Y(pts[i][1]);
+      if (prev === null || pts[i][0] - prev > it.s.gap) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      prev = pts[i][0];
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (it.s.m.dots || n <= 250) {   // a dot per reading while they can be told apart
+    const r = it.s.m.dots ? (n > 1500 ? 1.5 : n > 400 ? 2.2 : 3.2) : (n > 120 ? 2.4 : 3.6);
+    ctx.fillStyle = col; ctx.strokeStyle = surface; ctx.lineWidth = r > 3 ? 2 : 1;
+    for (let i = it.vis.i0; i < it.vis.i1; i++) {
+      ctx.beginPath(); ctx.arc(X(pts[i][0]), Y(pts[i][1]), r + (r > 2 ? 1 : 0), 0, 6.3);
+      if (r > 2) ctx.stroke();
+      ctx.fill();
+    }
+  }
+}
+function legend(P) {
+  P.legend.replaceChildren();
+  for (const it of P.items) {
+    const m = it.s.m, near = hoverT != null ? nearest(it, hoverT) : null, last = it.s.pts[it.vis.i1 - 1];
+    let v = near ? `${num(near[1], m.digits)} ${m.unit}` : last ? `${num(last[1], m.digits)} ${m.unit}` : 'no reading here';
+    if (P.kind === 'one' && !near && isFinite(it.vis.mn)) v = `${num(it.vis.mn, m.digits)} to ${num(it.vis.mx, m.digits)} ${m.unit}`;
+    P.legend.append(h('span', { class: 'leg' }, h('span', { class: 'sw' + (dashed(it) ? ' dash' : ''), style: `background:${colour(it)}` }),
+      seriesLabel(it.s), h('span', { class: 'v', text: v }), h('button', { title: 'Remove from the graphs', onclick: () => toggleSeries(it.key), text: '✕' })));
+  }
+}
+function nearest(it, t) {   // the reading closest to a time, if it is close enough to belong to it
+  const pts = it.s.pts, i = lb(pts, t), cands = [pts[i - 1], pts[i]].filter(Boolean);
+  if (!cands.length) return null;
+  const p = cands.sort((a, b) => Math.abs(a[0] - t) - Math.abs(b[0] - t))[0];
+  const tol = Math.max(it.s.gap / 2, (view[1] - view[0]) / (panels[0]?.W || 600) * 14);
+  return Math.abs(p[0] - t) <= tol ? p : null;
+}
+// ---- the packet timeline: a row per sender, a dot per packet
+function lanesLayout(P) {
+  const [t0, t1] = view, counts = new Map();
+  for (let i = lbT(db.packets, t0); i < db.packets.length && db.packets[i].t <= t1; i++) {
+    const p = db.packets[i];
+    if (!state.ownstatus && p.from === db.own && p.port === 'TELEMETRY' && p.to === '^all') continue;
+    counts.set(p.from, (counts.get(p.from) || 0) + 1);
+  }
+  const ranked = [...counts].sort((a, b) => b[1] - a[1]);
+  P.rows = ranked.slice(0, 10).map(([id]) => id);   // the ten busiest senders of the period, the rest in one row
+  if (ranked.length > 10) P.rows.push('other');
+  P.rowOf = new Map(P.rows.map((id, i) => [id, i]));
+  P.height = T + Math.max(1, P.rows.length) * 18 + B;
+}
+function drawLanes(P, ctx, X) {
+  const [t0, t1] = view, grid = css('--grid'), text = css('--text'), cols = CATS.map(c => css(c[1]));
+  ctx.textAlign = 'right'; ctx.fillStyle = text;
+  P.rows.forEach((id, i) => {
+    const y = T + i * 18 + 9;
+    ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(L, Math.round(y) + .5); ctx.lineTo(L + P.W, Math.round(y) + .5); ctx.stroke();
+    let name = id === 'other' ? 'other' : label(id);
+    while (ctx.measureText(name).width > L - 10 && name.length > 2) name = name.slice(0, -2) + '…';
+    ctx.fillText(name, L - 6, y);
+  });
+  if (!P.rows.length) { ctx.textAlign = 'left'; ctx.fillStyle = css('--muted'); ctx.fillText('No packets in this period.', L + 6, T + 9); }
+  ctx.save(); ctx.beginPath(); ctx.rect(L, 0, P.W, P.height); ctx.clip();
+  const dense = (lbT(db.packets, t1) - lbT(db.packets, t0)) > 3000;
+  for (let i = lbT(db.packets, t0); i < db.packets.length && db.packets[i].t <= t1; i++) {
+    const p = db.packets[i], row = P.rowOf.has(p.from) ? P.rowOf.get(p.from) : P.rowOf.get('other');
+    if (row == null || (!state.ownstatus && p.from === db.own && p.port === 'TELEMETRY' && p.to === '^all')) continue;
+    ctx.fillStyle = cols[cat(p)]; ctx.globalAlpha = dense ? .6 : 1;
+    ctx.beginPath(); ctx.arc(X(p.t), T + row * 18 + 9, dense ? 2.2 : 3.6, 0, 6.3); ctx.fill();
+  }
+  ctx.restore(); ctx.globalAlpha = 1;
+  P.legend.replaceChildren(...CATS.map(c => h('span', { class: 'leg' }, h('span', { class: 'sw', style: `background:${css(c[1])}` }), c[0])));
+}
+function lanePacket(P, t, y) {   // the packet under the pointer in the timeline
+  const row = Math.floor((y - T) / 18), id = P.rows[row];
+  if (id == null) return null;
+  const tol = (view[1] - view[0]) / P.W * 7;
+  let best = null;
+  for (let i = lbT(db.packets, t - tol); i < db.packets.length && db.packets[i].t <= t + tol; i++) {
+    const p = db.packets[i], r = P.rowOf.has(p.from) ? P.rowOf.get(p.from) : P.rowOf.get('other');
+    if (r !== row || (!state.ownstatus && p.from === db.own && p.port === 'TELEMETRY' && p.to === '^all')) continue;
+    if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- pointer: cross-hair, tooltip, zoom, pan
+let drag = null;
+function wire(P) {
+  const el = P.plot, T_ = x => view[0] + (x - L) / P.W * (view[1] - view[0]);
+  const pos = e => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  el.addEventListener('pointermove', e => {
+    const [x, y] = pos(e);
+    if (drag && drag.P === P) {
+      drag.x1 = x;
+      if (drag.pan) { const dt = (drag.x0 - x) / P.W * (drag.v[1] - drag.v[0]); state.preset = null; state.t0 = drag.v[0] + dt; state.t1 = drag.v[1] + dt; redraw(); }
+      else drawOverlays();
+      return;
+    }
+    hoverT = x >= L && x <= L + P.W ? T_(x) : null; hoverPanel = P; hoverY = y;
+    drawOverlays(); for (const Q of panels) if (Q.kind !== 'lanes') legend(Q);
+    tooltip(e);
+  });
+  el.addEventListener('pointerleave', () => { if (drag) return; hoverT = null; $('#tip').style.display = 'none'; drawOverlays(); for (const Q of panels) if (Q.kind !== 'lanes') legend(Q); });
+  el.addEventListener('pointerdown', e => {
+    if (e.button > 1) return;
+    const [x] = pos(e);
+    drag = { P, x0: x, x1: x, pan: e.shiftKey || e.button === 1, v: [...view] };
+    el.setPointerCapture(e.pointerId); $('#tip').style.display = 'none'; e.preventDefault();
+  });
+  el.addEventListener('pointerup', e => {
+    if (!drag || drag.P !== P) return;
+    const d = drag; drag = null;
+    if (d.pan) { save(); return; }
+    if (Math.abs(d.x1 - d.x0) > 5) { const a = T_(Math.max(L, Math.min(d.x0, d.x1))), b = T_(Math.min(L + P.W, Math.max(d.x0, d.x1))); setRange(a, b); return; }
+    const [x, y] = pos(e), t = T_(x);   // a click: the packet at this point
+    let p = P.kind === 'lanes' ? lanePacket(P, t, y) : null;
+    if (P.kind !== 'lanes') { let bd = Infinity; for (const it of P.items) { const n = nearest(it, t); if (n && Math.abs(it.Y(n[1]) - y) < bd) { bd = Math.abs(it.Y(n[1]) - y); p = n[2]; } } }
+    if (p) pick(p, true);
+    drawOverlays();
+  });
+  el.addEventListener('dblclick', () => setPreset(state.lastPreset || 48));
+  el.addEventListener('wheel', e => {
+    const [x] = pos(e);
+    if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(Math.exp(e.deltaY * .002), T_(Math.max(L, Math.min(L + P.W, x)))); }
+    else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { e.preventDefault(); const dt = e.deltaX / P.W * (view[1] - view[0]); setRange(view[0] + dt, view[1] + dt); }
+  }, { passive: false });
+}
+function zoom(f, at) { const [a, b] = view, c = at == null ? (a + b) / 2 : at; setRange(c - (c - a) * f, c + (b - c) * f); }
+function shift(part) { const d = (view[1] - view[0]) * part; setRange(view[0] + d, view[1] + d); }
+function drawOverlays() {
+  const muted = css('--muted'), surface = css('--surface'), accent = css('--accent');
+  for (const P of panels) {
+    if (!P.w) continue;
+    const ctx = P.over.getContext('2d');
+    ctx.clearRect(0, 0, P.w, P.height);
+    if (drag && !drag.pan) { ctx.fillStyle = accent; ctx.globalAlpha = .18; ctx.fillRect(Math.min(drag.x0, drag.x1), T, Math.abs(drag.x1 - drag.x0), P.H); ctx.globalAlpha = 1; continue; }
+    if (picked && picked.t >= view[0] && picked.t <= view[1]) { ctx.strokeStyle = accent; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(P.X(picked.t), T); ctx.lineTo(P.X(picked.t), T + P.H); ctx.stroke(); }
+    if (hoverT == null) continue;
+    const x = Math.round(P.X(hoverT)) + .5;
+    ctx.strokeStyle = muted; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, T); ctx.lineTo(x, T + P.H); ctx.stroke();
+    if (P.kind === 'lanes') {
+      const p = P === hoverPanel ? lanePacket(P, hoverT, hoverY) : null;
+      if (p) { const row = P.rowOf.has(p.from) ? P.rowOf.get(p.from) : P.rowOf.get('other'); ctx.strokeStyle = css('--text'); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(P.X(p.t), T + row * 18 + 9, 6, 0, 6.3); ctx.stroke(); }
+      continue;
+    }
+    for (const it of P.items) {
+      const n = nearest(it, hoverT);
+      if (!n || !it.Y) continue;
+      ctx.fillStyle = colour(it); ctx.strokeStyle = surface; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(P.X(n[0]), it.Y(n[1]), 5.5, 0, 6.3); ctx.stroke(); ctx.fill();
+    }
+  }
+}
+function tooltip(e) {
+  const tip = $('#tip');
+  if (hoverT == null) { tip.style.display = 'none'; return; }
+  const rows = [];
+  for (const P of panels) for (const it of P.items) {
+    const n = nearest(it, hoverT), m = it.s.m;
+    rows.push(h('tr', {}, h('td', {}, h('span', { class: 'sw' + (dashed(it) ? ' dash' : ''), style: `background:${colour(it)}` })), h('td', { text: seriesLabel(it.s) }),
+      h('td', { class: 'v', text: n ? `${num(n[1], m.digits)} ${m.unit}` : '–' }), h('td', { class: 'o', text: n && Math.abs(n[0] - hoverT) > 9e4 ? 'at ' + fmtClock(n[0]) : '' })));
+  }
+  const off = state.marks && db.offline.find(([a, b]) => hoverT >= a && hoverT <= b);
+  const p = hoverPanel && hoverPanel.kind === 'lanes' ? lanePacket(hoverPanel, hoverT, hoverY) : null;
+  tip.replaceChildren(...[h('div', { class: 'th', text: fmtFull(p ? p.t : hoverT) }),
+    h('div', { class: 'ta', text: (Date.now() - hoverT > 0 ? span(Date.now() - hoverT) + ' ago' : '') + (off ? ' · logger not connected' : '') }),
+    rows.length ? h('table', {}, rows) : null,
+    p ? h('div', { class: 'pk' }, h('b', { text: `${label(p.from)} → ${label(p.to)} · ${p.port}` }), h('div', { text: summary(p) }), h('div', { class: 'ta', text: signal(p) })) : null].filter(Boolean));
+  tip.style.display = 'block';
+  const b = tip.getBoundingClientRect(), x = e.clientX + 16 + b.width > innerWidth ? e.clientX - 16 - b.width : e.clientX + 16;
+  tip.style.left = Math.max(4, x) + 'px'; tip.style.top = Math.max(4, Math.min(innerHeight - b.height - 4, e.clientY + 14)) + 'px';
+}
+
+// ---------------------------------------------------------------- packets in words
+function summary(p) {
+  const r = p.r, d = r.decoded || {}, t = d.telemetry || {};
+  if ('encrypted' in r) return `not decodable, ${r.encrypted} bytes, channel hash ${r.channel || 0}`;
+  if (t.device_metrics) { const m = t.device_metrics; return `battery ${m.battery_level ?? '?'} % ${num(m.voltage || 0, 3)} V, channel ${num(m.channel_utilization || 0, 1)} %, airtime ${num(m.air_util_tx || 0, 2)} %, up ${uptime(m.uptime_seconds || 0)}`; }
+  if (t.environment_metrics) { const m = t.environment_metrics, out = [];
+    if ('temperature' in m) out.push(num(m.temperature, 1) + ' °C'); if ('relative_humidity' in m) out.push(num(m.relative_humidity, 0) + ' %RH');
+    if ('barometric_pressure' in m) out.push(num(m.barometric_pressure, 1) + ' hPa'); if ('gas_resistance' in m) out.push('gas ' + num(m.gas_resistance, 0)); if ('iaq' in m) out.push('IAQ ' + m.iaq);
+    return out.join(', ') || 'environment'; }
+  if (t.local_stats) { const m = t.local_stats; return `sent ${m.num_packets_tx || 0}, received ${m.num_packets_rx || 0} (${m.num_packets_rx_bad || 0} bad, ${m.num_rx_dupe || 0} repeats), relayed ${m.num_tx_relay || 0}, nodes ${m.num_online_nodes || 0}/${m.num_total_nodes || 0}, noise ${m.noise_floor ?? '?'} dBm`; }
+  if (d.telemetry) return 'telemetry: ' + Object.keys(t).filter(k => k !== 'time').join(', ');
+  if (d.position) return 'latitude_i' in d.position ? `${(d.position.latitude_i / 1e7).toFixed(5)}, ${(d.position.longitude_i / 1e7).toFixed(5)}, ${d.position.altitude ?? '?'} m` : 'position without coordinates';
+  if (d.user) return `${d.user.long_name || ''} / ${d.user.short_name || ''}, ${d.user.hw_model || '?'}, ${d.user.role || 'CLIENT'}`;
+  if ('text' in d) return JSON.stringify(d.text);
+  if (d.trace) return `route ${d.trace.route.map(label).join(' > ') || 'direct'}, SNR there ${d.trace.snr_towards.join(', ')}, back ${d.trace.snr_back.join(', ')}`;
+  if (d.routing) return `routing: ${d.routing.error_reason || 'NONE'}`;
+  if (d.admin) return `admin: ${d.admin.variant || ''} ${d.admin.section || ''}`.trim();
+  return `${d.size || 0} bytes`;
+}
+function signal(p) {
+  const r = p.r;
+  if (!p.heard) return '';
+  let s = `SNR ${r.rx_snr >= 0 ? '+' : ''}${num(r.rx_snr || 0, 2)} dB` + (r.rx_rssi != null ? `, RSSI ${r.rx_rssi} dBm` : '');
+  if (p.hops != null) s += `, ${p.hops} hop${p.hops === 1 ? '' : 's'}`;
+  if (p.path) s += `, ${p.path}` + (p.path === 'relayed' ? ` by ${p.relay}` : '');
+  return s + (r.via_mqtt ? ', via MQTT' : '');
+}
+
+// ---------------------------------------------------------------- the tables
+function pick(p, scroll) { picked = picked === p ? null : p; if (state.tab !== 'packets' && picked) state.tab = 'packets'; renderTable(scroll); drawOverlays(); }
+function renderTable(scroll) {
+  for (const b of document.querySelectorAll('#tabs .tab')) b.classList.toggle('on', b.dataset.tab === state.tab);
+  const wrap = $('#tablewrap'), q = $('#tfilter').value.trim().toLowerCase(), [t0, t1] = view, inr = t => !state.inrange || (t >= t0 && t <= t1);
+  const match = text => !q || text.toLowerCase().includes(q);
+  let head, rows = [], total = 0, selRow = null;
+  if (state.tab === 'packets') {
+    head = ['Time', 'From', 'To', 'Kind', 'Content', 'SNR', 'RSSI', 'Hops', 'Path'];
+    const list = [];
+    for (let i = db.packets.length - 1; i >= 0; i--) {
+      const p = db.packets[i];
+      if (!inr(p.t) || (!state.ownstatus && p.from === db.own && p.port === 'TELEMETRY' && p.to === '^all')) continue;
+      if (q && !match(`${p.from} ${label(p.from)} ${p.to} ${label(p.to)} ${p.port} ${summary(p)}`)) continue;
+      total++;
+      if (list.length < limit || p === picked) list.push(p);
+    }
+    for (const p of list) {
+      const r = p.r, tr = h('tr', { class: 'row' + (p === picked ? ' sel' : ''), onclick: () => pick(p) },
+        h('td', { class: 'w', text: fmtShort(p.t) }), h('td', { class: 'w', text: label(p.from), title: p.from }), h('td', { class: 'w', text: label(p.to), title: p.to }),
+        h('td', { class: 'w', text: p.port }), h('td', { text: summary(p) }), h('td', { class: 'w', text: p.heard && r.rx_snr != null ? num(r.rx_snr, 2) : '' }),
+        h('td', { class: 'w', text: r.rx_rssi ?? '' }), h('td', { class: 'w', text: p.hops ?? '' }), h('td', { class: 'w', text: p.path ? p.path + (p.path === 'relayed' ? ' by ' + p.relay : '') : '' }));
+      rows.push(tr);
+      if (p === picked) { selRow = tr; const { _t, ...rec } = r; rows.push(h('tr', {}, h('td', { colspan: head.length }, h('pre', { class: 'detail', text: JSON.stringify(rec, null, 1) })))); }
+    }
+  } else if (state.tab === 'nodes') {
+    head = ['Id', 'Short', 'Long name', 'Hardware', 'Role', 'Last heard', 'Hops', 'SNR', 'RSSI', 'Battery', 'Voltage', 'Position', 'Packets' + (state.inrange ? ' shown' : '')];
+    const counts = new Map();
+    for (const p of db.packets) if (inr(p.t)) counts.set(p.from, (counts.get(p.from) || 0) + 1);
+    const nodes = [...db.nodes.values()].filter(n => state.inrange ? counts.has(n.id) : true).sort((a, b) => (b.heard || 0) - (a.heard || 0));
+    for (const n of nodes) {
+      const u = n.user || {}, m = n.device || {}, rx = n.rx || {}, pos = n.position;
+      if (!match(`${n.id} ${u.short_name || ''} ${u.long_name || ''} ${u.hw_model || ''} ${u.role || ''}`)) continue;
+      total++;
+      rows.push(h('tr', { class: 'row', title: 'Show this node\'s packets', onclick: () => { $('#tfilter').value = n.id; state.tab = 'packets'; if (!state.open.includes(n.id)) state.open.push(n.id); save(); renderSide(); renderTable(); } },
+        h('td', { class: 'w', text: n.id }), h('td', { class: 'w', text: u.short_name || '' }), h('td', { text: u.long_name || '' }), h('td', { class: 'w', text: u.hw_model || '' }),
+        h('td', { class: 'w', text: u.role || (n.user ? 'CLIENT' : '') }), h('td', { class: 'w', text: n.id === db.own ? 'this node' : n.heard ? `${fmtShort(n.heard)} (${span(Date.now() - n.heard)} ago)` : '' }),
+        h('td', { class: 'w', text: rx.hops ?? n.hopsAway ?? '' }), h('td', { class: 'w', text: rx.r && rx.r.rx_snr != null ? num(rx.r.rx_snr, 2) : '' }), h('td', { class: 'w', text: rx.r?.rx_rssi ?? '' }),
+        h('td', { class: 'w', text: m.battery_level != null ? m.battery_level + ' %' : '' }), h('td', { class: 'w', text: m.voltage != null ? num(m.voltage, 2) + ' V' : '' }),
+        h('td', { class: 'w', text: pos ? `${(pos.latitude_i / 1e7).toFixed(4)}, ${(pos.longitude_i / 1e7).toFixed(4)}` : '' }), h('td', { class: 'w', text: (counts.get(n.id) || 0).toLocaleString() })));
+    }
+  } else {
+    head = ['Time', 'What', 'Details'];
+    for (let i = db.events.length - 1; i >= 0; i--) {
+      const e = db.events[i], { t, k, event, _t, ...rest } = e.r, what = k === 'event' ? event : `${k} ${e.r.item || ''}`;
+      if (!inr(e.t) || !match(what + ' ' + JSON.stringify(rest))) continue;
+      total++;
+      if (rows.length < limit) rows.push(h('tr', {}, h('td', { class: 'w', text: fmtShort(e.t) }), h('td', { class: 'w', text: what }), h('td', { text: Object.entries(rest).map(([a, b]) => `${a}: ${typeof b === 'object' ? JSON.stringify(b) : b}`).join(', ') })));
+    }
+  }
+  wrap.replaceChildren(h('table', { class: 'data' }, h('thead', {}, h('tr', {}, head.map(t => h('th', { text: t })))), h('tbody', {}, rows)),
+    h('div', { id: 'more' }, `${total.toLocaleString()} ${state.tab}` + (state.inrange ? ' in the shown period' : '') + (total > limit && state.tab !== 'nodes' ? `, the newest ${limit} listed ` : ' '),
+      total > limit && state.tab !== 'nodes' ? h('button', { text: 'Show more', onclick: () => { limit += 500; renderTable(); } }) : null));
+  if (scroll && selRow) selRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+function downloadCsv() {
+  const [t0, t1] = view, lines = ['time,node,name,measure,unit,value'];
+  for (const x of state.selected) {
+    const s = db.series.get(x.key); if (!s) continue;
+    for (let i = lb(s.pts, t0); i < s.pts.length && s.pts[i][0] <= t1; i++)
+      lines.push([new Date(s.pts[i][0]).toISOString(), s.node, JSON.stringify(label(s.node)), JSON.stringify(s.m.label), JSON.stringify(s.m.unit), s.pts[i][1]].join(','));
+  }
+  const a = h('a', { href: URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' })), download: `meshlog-${fmtShort(t0).replace(/[: ]/g, '')}-${fmtShort(t1).replace(/[: ]/g, '')}.csv` });
+  document.body.append(a); a.click(); a.remove();
+}
+
+// ---------------------------------------------------------------- controls
+for (const [p, text] of PRESETS) $('#presets').append(h('button', { 'data-p': p, text, onclick: () => { state.lastPreset = p; setPreset(p); } }));
+$('#back').onclick = () => shift(-.5); $('#fwd').onclick = () => shift(.5); $('#zout').onclick = () => zoom(2); $('#zin').onclick = () => zoom(.5);
+$('#lay-unit').onclick = () => { state.layout = 'unit'; save(); buildPanels(); };
+$('#lay-one').onclick = () => { state.layout = 'one'; save(); buildPanels(); };
+for (const [id, key, fn] of [['lanes', 'lanes', buildPanels], ['marks', 'marks', redraw], ['inrange', 'inrange', renderTable], ['ownstatus', 'ownstatus', () => { redraw(); renderTable(); }], ['auto', 'auto', () => { }]]) {
+  const el = $('#' + id); el.checked = !!state[key];
+  el.onchange = () => { state[key] = el.checked; save(); fn(); };
+}
+for (const b of document.querySelectorAll('#tabs .tab')) b.onclick = () => { state.tab = b.dataset.tab; limit = 200; save(); renderTable(); };
+$('#tfilter').oninput = () => { limit = 200; renderTable(); };
+$('#nodefilter').oninput = renderSide;
+$('#csv').onclick = downloadCsv;
+$('#reload').onclick = () => source ? loadAll() : useSource(httpSource);
+$('#openfolder').onclick = async () => {
+  if (window.showDirectoryPicker) { try { useSource(await dirSource(await showDirectoryPicker())); } catch (e) { if (e.name !== 'AbortError') setStatus(`Could not open the folder: ${e.message}`, true); } }
+  else $('#pickdir').click();   // browsers without the folder picker: a folder upload dialog, read once
+};
+$('#openfiles').onclick = () => $('#pickfiles').click();
+for (const id of ['pickdir', 'pickfiles']) $('#' + id).onchange = e => { if (e.target.files.length) useSource(fileSource(e.target.files)); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drag'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drag'); });
+addEventListener('drop', async e => {
+  e.preventDefault(); document.body.classList.remove('drag');
+  const item = e.dataTransfer.items && e.dataTransfer.items[0];
+  if (item && item.getAsFileSystemHandle) { const hnd = await item.getAsFileSystemHandle(); if (hnd && hnd.kind === 'directory') return useSource(await dirSource(hnd)); }
+  if (e.dataTransfer.files.length) useSource(fileSource(e.dataTransfer.files));
+});
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'ArrowLeft') shift(-.25); else if (e.key === 'ArrowRight') shift(.25); else if (e.key === '+' || e.key === '=') zoom(.5); else if (e.key === '-') zoom(2);
+  else if (e.key === 'Escape') { picked = null; renderTable(); drawOverlays(); } else return;
+  e.preventDefault();
+});
+new ResizeObserver(() => { for (const P of panels) drawPanel(P); drawOverlays(); }).observe($('#panels'));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { renderSide(); redraw(); });
+setInterval(() => { if (state.auto && document.visibilityState === 'visible') refresh(); }, 60000);
+useSource(httpSource);
+</script>
+</body>
+</html>

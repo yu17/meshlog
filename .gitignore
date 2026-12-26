@@ -1,0 +1,5 @@
+# the records (they hold node positions) and the figures drawn from them
+data/
+# this host's node address and node ids; copy local.example.py
+local.py
+__pycache__/
